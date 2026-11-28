@@ -339,7 +339,7 @@ function App() {
   }
 
   return (
-    <div className="nav-layout" style={{ backgroundImage: `url(${backgroundImageUrl})` }}
+    <div className="nav-layout" style={{ backgroundImage: `url(${backgroundImageUrl})` }}>
       <aside className="nav-sidebar">
         <div className="sidebar-brand">
           <h1>{siteName}</h1>
