@@ -1,44 +1,58 @@
-﻿import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import './App.css'
 import AddSiteForm from './components/AddSiteForm'
 import ImportBookmarks from './components/ImportBookmarks'
 import EditSiteForm from './components/EditSiteForm'
 import { fallbackIcon, getFaviconUrl } from './utils/site'
 
+// 站点访问密码：只有一个密码，在 Cloudflare Pages 的环境变量 SITE_PASSWORD 里设置。
+// 校验在服务端（functions/api/auth.js）完成，前端不再存密码、也不再设单独的编辑密码。
+// 登录后编辑直接开关；登录态是 HttpOnly Cookie，有效期 30 天。
 function App() {
   const [sites, setSites] = useState([])
   const [selectedSites, setSelectedSites] = useState([])
   const [showAddForm, setShowAddForm] = useState(false)
   const [showImportForm, setShowImportForm] = useState(false)
-  const [showPasswordForm, setShowPasswordForm] = useState(false)
   const [activeCategory, setActiveCategory] = useState('')
   const [editMode, setEditMode] = useState(false)
-  const [password, setPassword] = useState('')
-  const [passwordError, setPasswordError] = useState('')
   const [showAddCategoryForm, setShowAddCategoryForm] = useState(false)
   const [newCategory, setNewCategory] = useState('')
   const [editingSite, setEditingSite] = useState(null)
   const [showEditForm, setShowEditForm] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
+  const [authed, setAuthed] = useState(null)
+  const [authPassword, setAuthPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authLoading, setAuthLoading] = useState(false)
   const backgroundTimestamp = useMemo(() => Date.now(), [])
+  const siteName = import.meta.env.VITE_SITE_NAME || '我的网址导航'
+
+  // 只有真正的分类占位（名称“分类占位: …”或 url 为 #）才不展示成卡片。
+  // 注意：线上数据里有 6 条真实站点被误标了 isPlaceholder（卧龙资源、橘子盘搜、
+  // PDF24、甬哥工具、文本转语音、zAI），它们有真实名称和网址，不能只按 isPlaceholder 过滤。
+  const isCategoryPlaceholder = (site) =>
+    site.isPlaceholder &&
+    ((site.name || '').startsWith('分类占位') || site.url === '#')
+  const visibleSites = useMemo(() => sites.filter(site => !isCategoryPlaceholder(site)), [sites])
   const categories = useMemo(
     () => [...new Set(sites.map(site => site.category).filter(Boolean))],
     [sites]
   )
+  const categoryCounts = useMemo(() => {
+    const counts = {}
+    visibleSites.forEach(site => {
+      if (site.category) counts[site.category] = (counts[site.category] || 0) + 1
+    })
+    return counts
+  }, [visibleSites])
 
   useEffect(() => {
     fetchSites()
   }, [])
 
-  useEffect(() => {
-    if (categories.length > 0 && !activeCategory) {
-      setActiveCategory(categories[0])
-    }
-  }, [categories, activeCategory])
-
-  const filteredSites = sites.filter(site => {
+  const filteredSites = visibleSites.filter(site => {
     const categoryMatch = !activeCategory || site.category === activeCategory
-    const searchMatch = !searchTerm || 
+    const searchMatch = !searchTerm ||
                        site.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                        site.url.toLowerCase().includes(searchTerm.toLowerCase())
     return categoryMatch && searchMatch
@@ -47,13 +61,69 @@ function App() {
   const fetchSites = async () => {
     try {
       const response = await fetch('/api/sites')
+      if (response.status === 401) {
+        setAuthed(false)
+        return
+      }
       if (!response.ok) throw new Error('Failed to fetch')
       const data = await response.json()
-      setSites(data)
+      setSites(Array.isArray(data) ? data : [])
+      setAuthed(true)
     } catch (error) {
       console.error('Error fetching sites:', error)
+      // 数据只从 KV 取；本地开发没有 Pages Functions 时接口不存在，这里显示空站，不再用内置数据兜底
       setSites([])
+      setAuthed(true)
     }
+  }
+
+  const handleLogin = async (e) => {
+    e.preventDefault()
+    setAuthError('')
+    setAuthLoading(true)
+    try {
+      const response = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: authPassword })
+      })
+      if (response.status === 404) {
+        // 本地开发没有 Pages Functions，登录接口不存在时直接进入空站预览
+        setAuthPassword('')
+        setSites([])
+        setAuthed(true)
+        return
+      }
+      if (response.status === 401) {
+        setAuthError('密码错误，请重新输入')
+        return
+      }
+      if (!response.ok) {
+        setAuthError('登录失败，请重试')
+        return
+      }
+      setAuthPassword('')
+      setAuthed(true)
+      await fetchSites()
+    } catch (error) {
+      console.error('Error logging in:', error)
+      setAuthError('登录失败，请重试')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth', { method: 'DELETE' })
+    } catch (error) {
+      console.error('Error logging out:', error)
+    }
+    setAuthed(false)
+    setEditMode(false)
+    setSites([])
+    setSelectedSites([])
+    setAuthPassword('')
   }
 
   const handleSiteSelect = (id) => {
@@ -87,21 +157,8 @@ function App() {
   }
 
   const handleImportComplete = () => {
-    const localData = localStorage.getItem('nav_sites')
-    setSites(localData ? JSON.parse(localData) : [])
+    fetchSites()
     setShowImportForm(false)
-  }
-
-  const handlePasswordSubmit = (e) => {
-    e.preventDefault()
-    const correctPassword = import.meta.env.VITE_PASSWORD || 'admin123'
-    if (password === correctPassword) {
-      setEditMode(true)
-      setShowPasswordForm(false)
-      setPasswordError('')
-    } else {
-      setPasswordError('密码错误，请重新输入')
-    }
   }
 
   const handleAddCategory = async (categoryName) => {
@@ -153,56 +210,147 @@ function App() {
     }
   }
 
+  const activeLabel = searchTerm ? `搜索“${searchTerm}”` : (activeCategory || '全部站点')
+
+  if (authed === null) {
+    return (
+      <div className="lock-screen" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+        <p className="lock-loading">加载中…</p>
+      </div>
+    )
+  }
+
+  if (!authed) {
+    return (
+      <div className="lock-screen" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+        <form className="lock-card" onSubmit={handleLogin}>
+          <h1>{siteName}</h1>
+          <p>请输入访问密码</p>
+          <input
+            type="password"
+            value={authPassword}
+            onChange={(e) => setAuthPassword(e.target.value)}
+            placeholder="访问密码"
+            required
+            autoFocus
+          />
+          {authError && <p className="lock-error">{authError}</p>}
+          <button type="submit" className="btn btn-blue btn-block" disabled={authLoading}>
+            {authLoading ? '验证中…' : '进入'}
+          </button>
+        </form>
+      </div>
+    )
+  }
+
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: '#1a1a2e', backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})`, backgroundSize: 'cover', backgroundPosition: 'center', backgroundRepeat: 'no-repeat', backgroundAttachment: 'fixed', transition: 'background 0.5s ease' }}>
-      <header style={{ backgroundColor: 'rgba(255, 255, 255, 0.9)', boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)', backdropFilter: 'blur(10px)' }}>
-        <div style={{ maxWidth: '1280px', margin: '0 auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h1 style={{ fontSize: '24px', fontWeight: 'bold', color: '#111827' }}>{import.meta.env.VITE_SITE_NAME || '我的网址导航'}</h1>
-            {editMode ? (
-              <button onClick={() => setEditMode(false)} style={{ padding: '8px 16px', backgroundColor: '#6b7280', color: 'white', borderRadius: '6px', cursor: 'pointer', border: 'none' }}>退出编辑</button>
-            ) : (
-              <button onClick={() => setShowPasswordForm(true)} style={{ padding: '8px 16px', backgroundColor: '#f59e0b', color: 'white', borderRadius: '6px', cursor: 'pointer', border: 'none' }}>编辑</button>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: '8px', maxWidth: '600px', margin: '0 auto' }}>
-            <input type="text" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="搜索..." style={{ flex: 1, padding: '8px 12px', borderRadius: '6px 0 0 6px', border: '1px solid #d1d5db', fontSize: '14px' }} />
-            <button onClick={() => setSearchTerm('')} style={{ padding: '8px 16px', backgroundColor: '#2563eb', color: 'white', borderRadius: '0 6px 6px 0', cursor: 'pointer', border: 'none' }}>搜索</button>
-          </div>
-          {editMode && (
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
-              <button onClick={() => setShowAddForm(true)} style={{ padding: '8px 16px', backgroundColor: '#2563eb', color: 'white', borderRadius: '6px', cursor: 'pointer', border: 'none' }}>添加站点</button>
-              <button onClick={() => setShowImportForm(true)} style={{ padding: '8px 16px', backgroundColor: '#16a34a', color: 'white', borderRadius: '6px', cursor: 'pointer', border: 'none' }}>导入收藏</button>
-              <button onClick={() => setShowAddCategoryForm(true)} style={{ padding: '8px 16px', backgroundColor: '#8b5cf6', color: 'white', borderRadius: '6px', cursor: 'pointer', border: 'none' }}>添加分类</button>
-            </div>
+    <div className="nav-layout" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+      <aside className="nav-sidebar">
+        <div className="sidebar-brand">
+          <h1>{siteName}</h1>
+          <button
+            className={`btn btn-sm ${editMode ? 'btn-gray' : 'btn-amber'}`}
+            onClick={() => setEditMode(!editMode)}
+          >
+            {editMode ? '退出编辑' : '编辑'}
+          </button>
+        </div>
+
+        <div className="sidebar-search">
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="搜索站点名称或网址..."
+          />
+          {searchTerm && (
+            <button className="search-clear" onClick={() => setSearchTerm('')} aria-label="清除搜索">×</button>
           )}
         </div>
-      </header>
 
-      <div style={{ maxWidth: '1280px', margin: '0 auto', padding: '16px', display: 'flex', flexWrap: 'wrap', gap: '8px', borderBottom: '1px solid #e5e7eb', backgroundColor: 'rgba(255, 255, 255, 0.9)', backdropFilter: 'blur(10px)' }}>
-        {categories.map(category => (
-          <button key={category} onClick={() => setActiveCategory(category)} style={{ padding: '8px 16px', borderRadius: '6px 6px 0 0', backgroundColor: activeCategory === category ? '#2563eb' : 'white', color: activeCategory === category ? 'white' : '#4b5563', cursor: 'pointer', border: activeCategory === category ? '1px solid #2563eb' : '1px solid #e5e7eb' }}>{category}</button>
-        ))}
-      </div>
+        <nav className="sidebar-categories">
+          <div className="sidebar-label">分类</div>
+          <div className="category-list">
+            <button
+              className={`category-item ${activeCategory === '' ? 'active' : ''}`}
+              onClick={() => setActiveCategory('')}
+            >
+              <span>全部</span>
+              <span className="category-count">{visibleSites.length}</span>
+            </button>
+            {categories.map(category => (
+              <button
+                key={category}
+                className={`category-item ${activeCategory === category ? 'active' : ''}`}
+                onClick={() => setActiveCategory(category)}
+              >
+                <span>{category}</span>
+                <span className="category-count">{categoryCounts[category] || 0}</span>
+              </button>
+            ))}
+          </div>
+        </nav>
 
-      <main style={{ maxWidth: '1280px', margin: '20px auto', padding: '24px 16px', backgroundColor: 'rgba(255, 255, 255, 0.9)', backdropFilter: 'blur(10px)', borderRadius: '8px' }}>
-        {activeCategory && <h2 style={{ fontSize: '18px', fontWeight: '600', color: '#111827', marginBottom: '16px' }}>{activeCategory}</h2>}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '16px' }}>
-          {filteredSites.map(site => (
-            <div key={site.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '12px', backgroundColor: 'white', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.1)', cursor: editMode ? 'pointer' : 'default' }} onClick={() => editMode && handleEditSite(site)}>
-              <a href={site.url} target="_blank" rel="noopener noreferrer" onClick={(e) => !editMode && e.stopPropagation()} style={{ width: '60px', height: '60px', borderRadius: '12px', overflow: 'hidden', marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f3f4f6' }}>
-                <img src={getFaviconUrl(site.url)} alt={`${site.name} icon`} style={{ width: '40px', height: '40px', objectFit: 'contain' }} onError={(e) => e.target.src = fallbackIcon} />
-              </a>
-              <a href={site.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: '14px', color: '#111827', textDecoration: 'none', textAlign: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{site.name}</a>
-              {editMode && (
-                <div style={{ display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' }}>
-                  <input type="checkbox" checked={selectedSites.includes(site.id)} onChange={() => handleSiteSelect(site.id)} style={{ width: '16px', height: '16px', color: '#2563eb' }} />
-                  <button onClick={(e) => { e.stopPropagation(); handleEditSite(site); }} style={{ fontSize: '12px', backgroundColor: '#3b82f6', color: 'white', borderRadius: '4px', border: 'none', padding: '2px 6px', cursor: 'pointer' }}>编辑</button>
-                </div>
-              )}
-            </div>
-          ))}
+        {editMode && (
+          <div className="sidebar-actions">
+            <div className="sidebar-label">编辑</div>
+            <button className="btn btn-blue btn-block" onClick={() => setShowAddForm(true)}>添加站点</button>
+            <button className="btn btn-green btn-block" onClick={() => setShowImportForm(true)}>导入收藏</button>
+            <button className="btn btn-purple btn-block" onClick={() => setShowAddCategoryForm(true)}>添加分类</button>
+            <button
+              className="btn btn-red btn-block"
+              onClick={handleBatchDelete}
+              disabled={selectedSites.length === 0}
+            >
+              批量删除{selectedSites.length > 0 ? ` (${selectedSites.length})` : ''}
+            </button>
+          </div>
+        )}
+
+        <div className="sidebar-footer">
+          共 {visibleSites.length} 个站点 · {categories.length} 个分类
+          {editMode && selectedSites.length > 0 && <span> · 已选 {selectedSites.length} 个</span>}
+          <button className="logout-btn" onClick={handleLogout}>退出登录</button>
         </div>
+      </aside>
+
+      <main className="nav-main">
+        <header className="main-header">
+          <h2>{activeLabel}</h2>
+          <p>
+            {filteredSites.length} 个站点
+            {searchTerm && activeCategory ? ` · 在“${activeCategory}”中搜索` : ''}
+            {searchTerm && !activeCategory ? ' · 在全部站点中搜索' : ''}
+          </p>
+        </header>
+
+        {filteredSites.length === 0 ? (
+          <div className="empty-state">
+            <p>{searchTerm ? '没有找到匹配的站点' : '这个分类下还没有站点'}</p>
+            {editMode ? (
+              <button className="btn btn-blue" onClick={() => setShowAddForm(true)}>添加站点</button>
+            ) : (
+              <p className="empty-hint">点击左侧“编辑”添加第一个站点</p>
+            )}
+          </div>
+        ) : (
+          <div className="site-grid">
+            {filteredSites.map(site => (
+              <div key={site.id} className="site-card" onClick={() => editMode && handleEditSite(site)}>
+                <a href={site.url} target="_blank" rel="noopener noreferrer" onClick={(e) => !editMode && e.stopPropagation()} className="site-icon">
+                  <img src={getFaviconUrl(site.url)} alt={`${site.name} icon`} onError={(e) => e.target.src = fallbackIcon} />
+                </a>
+                <a href={site.url} target="_blank" rel="noopener noreferrer" className="site-name">{site.name}</a>
+                {editMode && (
+                  <div className="site-edit-row">
+                    <input type="checkbox" checked={selectedSites.includes(site.id)} onChange={() => handleSiteSelect(site.id)} />
+                    <button onClick={(e) => { e.stopPropagation(); handleEditSite(site); }}>编辑</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </main>
 
       {showAddForm && <AddSiteForm onAdd={handleAddSite} onCancel={() => setShowAddForm(false)} categories={categories}/>}
@@ -226,20 +374,7 @@ function App() {
           </div>
         </div>
       )}
-      {showPasswordForm && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: 'white', borderRadius: '8px', padding: '24px', maxWidth: '400px', width: '100%' }}>
-            <form onSubmit={handlePasswordSubmit}>
-              <label>密码</label>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required style={{ width: '100%', padding: '8px', margin: '8px 0', border: '1px solid #ccc' }} />
-              {passwordError && <p style={{ color: 'red' }}>{passwordError}</p>}
-              <button type="submit">确定</button>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
 export default App
-

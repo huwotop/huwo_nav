@@ -1,9 +1,9 @@
-﻿# 虎窝导航 (Huwo Nav)
+# 虎窝导航 (Huwo Nav)
 
-一个基于 Cloudflare Pages 和 Workers 的网址导航站点，支持添加、删除、编辑、导入收藏夹等功能，并拥有带密码保护的编辑模式。
+一个基于 Cloudflare Pages 和 Workers 的网址导航站点，支持添加、删除、编辑、导入收藏夹等功能，整站由一个访问密码保护。
 
 ## 功能特性
-- 🔐 密码保护的编辑模式
+- 🔐 整站访问密码保护（登录后编辑直接开关，不再单独设编辑密码）
 - ➕ 添加新的导航站点
 - ✏️ 编辑现有站点信息
 - 🗑️ 批量删除站点
@@ -11,7 +11,7 @@
 - 📂 分类管理（添加分类）
 - 🏷️ 按分类展示站点
 - 📱 响应式设计，适配桌面和移动设备
-- 🌐 支持环境变量配置网站名称和密码
+- 🌐 支持环境变量配置网站名称；访问密码在 Cloudflare Pages 的环境变量 `SITE_PASSWORD` 里设置
 
 ## 技术栈
 - **前端**：React + Vite + Tailwind CSS
@@ -43,9 +43,16 @@
    - 构建输出目录：`dist`
 5. 在 Workers KV 中创建一个名为 `NAV_SITES` 的命名空间，并在 Pages 项目设置中绑定它（变量名：`NAV_SITES`）
 6. 在 Pages 项目设置中添加环境变量：
-   - `VITE_PASSWORD`：设置你的编辑模式密码
+   - `SITE_PASSWORD`：站点访问密码（服务端校验，登录后编辑直接开关，不再单独设编辑密码）。注意不要用 `VITE_` 前缀——`VITE_` 变量会被打包进前端 JS，任何人看源码都能拿到密码。改密码后需要重新部署，旧登录 Cookie 会自动失效。
    - `VITE_SITE_NAME`：设置你的自定义网站名称
 7. 部署项目
+
+### 访问密码说明
+
+- 只有一个密码：`SITE_PASSWORD`，既是站点访问密码，也是编辑的凭证，登录一次即可浏览和编辑，有效期 30 天（HttpOnly Cookie `nav_auth`）。
+- 密码校验在服务端完成（`functions/api/auth.js`），`/api/sites` 和 `/api/import` 未登录会返回 401，绕过前端直接调接口也进不去。
+- 如果没有配置 `SITE_PASSWORD`，站点不设防，直接放行。
+- 本地开发（`npm run dev`）没有 Pages Functions，登录页会直接用仓库里带的 seed 数据进入，方便预览版面。
 
 ## 项目结构
 - `functions/`: Cloudflare Pages Functions (API 后端)

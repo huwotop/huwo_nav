@@ -1,7 +1,15 @@
 // 处理收藏夹导入的 API 请求
+// 需要先通过站点访问密码鉴权（Cookie nav_auth），未登录返回 401。
 export async function onRequest(context) {
   const { request, env } = context;
   const method = request.method;
+
+  if (!(await isAuthed(request, env))) {
+    return new Response(JSON.stringify({ error: '未登录' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
 
   // 只处理 POST 请求
   if (method !== 'POST') {
@@ -39,6 +47,17 @@ export async function onRequest(context) {
       headers: { 'Content-Type': 'application/json' }
     });
   }
+}
+
+// Cookie nav_auth 的值应为 SHA-256(SITE_PASSWORD)，登录时由 /api/auth 发放。
+async function isAuthed(request, env) {
+  if (!env.SITE_PASSWORD) return true;
+  const cookie = request.headers.get('Cookie') || '';
+  const match = cookie.match(/(?:^|;\s*)nav_auth=([^;]+)/);
+  if (!match) return false;
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.SITE_PASSWORD));
+  const expected = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return match[1] === expected;
 }
 
 // 解析书签 HTML（使用字符串解析，兼容 Cloudflare Workers 环境）

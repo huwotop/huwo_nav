@@ -1,8 +1,17 @@
 // 处理站点相关的 API 请求
+// 全部方法都需要先通过站点访问密码鉴权（Cookie nav_auth），未登录返回 401。
+// 密码在服务端校验，变量 SITE_PASSWORD；未配置该变量时不设防，直接放行。
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
   const method = request.method;
+
+  if (!(await isAuthed(request, env))) {
+    return new Response(JSON.stringify({ error: '未登录' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
 
   // GET 请求 - 获取所有站点
   if (method === 'GET') {
@@ -121,4 +130,16 @@ export async function onRequest(context) {
     status: 405,
     headers: { 'Allow': 'GET, POST, PUT, DELETE' }
   });
+}
+
+// Cookie nav_auth 的值应为 SHA-256(SITE_PASSWORD)，登录时由 /api/auth 发放。
+// 改密码后旧 Cookie 失效，需要重新登录。
+async function isAuthed(request, env) {
+  if (!env.SITE_PASSWORD) return true;
+  const cookie = request.headers.get('Cookie') || '';
+  const match = cookie.match(/(?:^|;\s*)nav_auth=([^;]+)/);
+  if (!match) return false;
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(env.SITE_PASSWORD));
+  const expected = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return match[1] === expected;
 }
