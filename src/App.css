@@ -332,6 +332,7 @@ button {
 }
 
 .site-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -346,6 +347,38 @@ button {
 .site-card:hover {
   transform: translateY(-2px);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+}
+
+/* 编辑模式下卡片右上角的常用站点星标 */
+.common-toggle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #e5e7eb;
+  border-radius: 50%;
+  background-color: #fff;
+  color: #9ca3af;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.common-toggle:hover {
+  color: #f59e0b;
+  border-color: #f59e0b;
+}
+
+.common-toggle.active {
+  color: #f59e0b;
+  border-color: #f59e0b;
+  background-color: #fffbeb;
 }
 
 .site-icon {

@@ -13,7 +13,7 @@ function App() {
   const [selectedSites, setSelectedSites] = useState([])
   const [showAddForm, setShowAddForm] = useState(false)
   const [showImportForm, setShowImportForm] = useState(false)
-  const [activeCategory, setActiveCategory] = useState('')
+  const [activeCategory, setActiveCategory] = useState('常用站点')
   const [editMode, setEditMode] = useState(false)
   const [showAddCategoryForm, setShowAddCategoryForm] = useState(false)
   const [newCategory, setNewCategory] = useState('')
@@ -34,12 +34,17 @@ function App() {
     site.isPlaceholder &&
     ((site.name || '').startsWith('分类占位') || site.url === '#')
   const visibleSites = useMemo(() => sites.filter(site => !isCategoryPlaceholder(site)), [sites])
-  const categories = useMemo(
-    () => [...new Set(sites.map(site => site.category).filter(Boolean))],
+  // “常用站点”是虚拟分类，不对应 site.category，而是由 isCommon 标记决定：
+  // 任意分类的站点被标为常用后，都会同时出现在“常用站点”和它原来的分类里。
+  // realCategories 是数据里真实存在的分类，传给添加/编辑表单做下拉选项，
+  // 虚拟分类不放进表单，避免新建站点直接以“常用站点”为 category。
+  const realCategories = useMemo(
+    () => [...new Set(sites.map(site => site.category).filter(Boolean))].filter(c => c !== '常用站点'),
     [sites]
   )
+  const categories = useMemo(() => ['常用站点', ...realCategories], [realCategories])
   const categoryCounts = useMemo(() => {
-    const counts = {}
+    const counts = { '常用站点': visibleSites.filter(site => site.isCommon).length }
     visibleSites.forEach(site => {
       if (site.category) counts[site.category] = (counts[site.category] || 0) + 1
     })
@@ -51,7 +56,9 @@ function App() {
   }, [])
 
   const filteredSites = visibleSites.filter(site => {
-    const categoryMatch = !activeCategory || site.category === activeCategory
+    const categoryMatch = activeCategory === '常用站点'
+      ? !!site.isCommon
+      : site.category === activeCategory
     const searchMatch = !searchTerm ||
                        site.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                        site.url.toLowerCase().includes(searchTerm.toLowerCase())
@@ -210,7 +217,27 @@ function App() {
     }
   }
 
-  const activeLabel = searchTerm ? `搜索“${searchTerm}”` : (activeCategory || '全部站点')
+  // 编辑模式下点卡片右上角星标，设置/取消该站点在“常用站点”中显示。
+  // 只改 isCommon 标记，不改站点原来的 category，所以它会同时留在原分类里。
+  // 走现有的 PUT 接口，后端不需要改；接口失败时先按本地改动显示，刷新后以 KV 为准。
+  const handleToggleCommon = async (site) => {
+    const updatedSite = { ...site, isCommon: !site.isCommon }
+    try {
+      const response = await fetch('/api/sites', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedSite)
+      })
+      if (!response.ok) throw new Error('更新失败')
+      const updatedSites = await response.json()
+      setSites(updatedSites)
+    } catch (error) {
+      console.error('Error updating site:', error)
+      setSites(prev => prev.map(s => s.id === updatedSite.id ? updatedSite : s))
+    }
+  }
+
+  const activeLabel = searchTerm ? `搜索“${searchTerm}”` : activeCategory
 
   if (authed === null) {
     return (
@@ -271,13 +298,6 @@ function App() {
         <nav className="sidebar-categories">
           <div className="sidebar-label">分类</div>
           <div className="category-list">
-            <button
-              className={`category-item ${activeCategory === '' ? 'active' : ''}`}
-              onClick={() => setActiveCategory('')}
-            >
-              <span>全部</span>
-              <span className="category-count">{visibleSites.length}</span>
-            </button>
             {categories.map(category => (
               <button
                 key={category}
@@ -319,15 +339,22 @@ function App() {
           <h2>{activeLabel}</h2>
           <p>
             {filteredSites.length} 个站点
-            {searchTerm && activeCategory ? ` · 在“${activeCategory}”中搜索` : ''}
-            {searchTerm && !activeCategory ? ' · 在全部站点中搜索' : ''}
+            {searchTerm ? ` · 在“${activeCategory}”中搜索` : ''}
           </p>
         </header>
 
         {filteredSites.length === 0 ? (
           <div className="empty-state">
-            <p>{searchTerm ? '没有找到匹配的站点' : '这个分类下还没有站点'}</p>
-            {editMode ? (
+            <p>
+              {searchTerm
+                ? '没有找到匹配的站点'
+                : activeCategory === '常用站点'
+                  ? '还没有常用站点'
+                  : '这个分类下还没有站点'}
+            </p>
+            {activeCategory === '常用站点' && !searchTerm ? (
+              <p className="empty-hint">进编辑模式，点任意分类里站点卡片右上角的星标即可加入常用站点</p>
+            ) : editMode ? (
               <button className="btn btn-blue" onClick={() => setShowAddForm(true)}>添加站点</button>
             ) : (
               <p className="empty-hint">点击左侧“编辑”添加第一个站点</p>
@@ -337,13 +364,23 @@ function App() {
           <div className="site-grid">
             {filteredSites.map(site => (
               <div key={site.id} className="site-card" onClick={() => editMode && handleEditSite(site)}>
+                {editMode && (
+                  <button
+                    className={`common-toggle ${site.isCommon ? 'active' : ''}`}
+                    onClick={(e) => { e.stopPropagation(); handleToggleCommon(site); }}
+                    title={site.isCommon ? '取消常用站点' : '设为常用站点'}
+                    aria-label={site.isCommon ? '取消常用站点' : '设为常用站点'}
+                  >
+                    {site.isCommon ? '★' : '☆'}
+                  </button>
+                )}
                 <a href={site.url} target="_blank" rel="noopener noreferrer" onClick={(e) => !editMode && e.stopPropagation()} className="site-icon">
                   <img src={getFaviconUrl(site.url)} alt={`${site.name} icon`} onError={(e) => e.target.src = fallbackIcon} />
                 </a>
                 <a href={site.url} target="_blank" rel="noopener noreferrer" className="site-name">{site.name}</a>
                 {editMode && (
-                  <div className="site-edit-row">
-                    <input type="checkbox" checked={selectedSites.includes(site.id)} onChange={() => handleSiteSelect(site.id)} />
+                  <div className="site-edit-row" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={selectedSites.includes(site.id)} onChange={() => handleSiteSelect(site.id)} onClick={(e) => e.stopPropagation()} />
                     <button onClick={(e) => { e.stopPropagation(); handleEditSite(site); }}>编辑</button>
                   </div>
                 )}
@@ -353,12 +390,12 @@ function App() {
         )}
       </main>
 
-      {showAddForm && <AddSiteForm onAdd={handleAddSite} onCancel={() => setShowAddForm(false)} categories={categories}/>}
+      {showAddForm && <AddSiteForm onAdd={handleAddSite} onCancel={() => setShowAddForm(false)} categories={realCategories}/>}
       {showImportForm && <ImportBookmarks onComplete={handleImportComplete} onCancel={() => setShowImportForm(false)} />}
       {showEditForm && editingSite && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', zIndex: 50 }}>
           <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '8px' }}>
-            <EditSiteForm site={editingSite} categories={categories} onUpdate={handleUpdateSite} onCancel={() => { setShowEditForm(false); setEditingSite(null) }} />
+            <EditSiteForm site={editingSite} categories={realCategories} onUpdate={handleUpdateSite} onCancel={() => { setShowEditForm(false); setEditingSite(null) }} />
           </div>
         </div>
       )}
