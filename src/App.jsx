@@ -19,6 +19,8 @@ function App() {
   const [newCategory, setNewCategory] = useState('')
   const [editingCategory, setEditingCategory] = useState(null)
   const [editCategoryName, setEditCategoryName] = useState('')
+  // 分类排序：存在 KV 键 category_order 里的分类名数组，null 表示还没取到（本地开发取不到时按数据出现顺序排）
+  const [categoryOrder, setCategoryOrder] = useState(null)
   const [editingSite, setEditingSite] = useState(null)
   const [showEditForm, setShowEditForm] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -49,7 +51,16 @@ function App() {
     () => [...new Set(sites.map(site => site.category).filter(Boolean))].filter(c => c !== '常用站点'),
     [sites]
   )
-  const categories = useMemo(() => ['常用站点', ...realCategories], [realCategories])
+  // 侧边栏的分类按保存的顺序排：先按 categoryOrder 里的顺序放还存在的分类，
+  // 没进顺序表的新分类（刚添加的）按数据出现顺序追加在后面。
+  // “常用站点”是虚拟分类，不进顺序表，始终固定在第一位。
+  const orderedRealCategories = useMemo(() => {
+    if (!categoryOrder) return realCategories
+    const ordered = categoryOrder.filter(c => realCategories.includes(c))
+    realCategories.forEach(c => { if (!ordered.includes(c)) ordered.push(c) })
+    return ordered
+  }, [realCategories, categoryOrder])
+  const categories = useMemo(() => ['常用站点', ...orderedRealCategories], [orderedRealCategories])
   const categoryCounts = useMemo(() => {
     const counts = { '常用站点': visibleSites.filter(site => site.isCommon).length }
     visibleSites.forEach(site => {
@@ -83,12 +94,52 @@ function App() {
       const data = await response.json()
       setSites(Array.isArray(data) ? data : [])
       setAuthed(true)
+      fetchCategoryOrder()
     } catch (error) {
       console.error('Error fetching sites:', error)
       // 数据只从 KV 取；本地开发没有 Pages Functions 时接口不存在，这里显示空站，不再用内置数据兜底
       setSites([])
       setAuthed(true)
     }
+  }
+
+  const fetchCategoryOrder = async () => {
+    try {
+      const response = await fetch('/api/category-order')
+      if (!response.ok) throw new Error('Failed to fetch category order')
+      const data = await response.json()
+      setCategoryOrder(Array.isArray(data) ? data : [])
+    } catch (error) {
+      // 本地开发没有 Pages Functions，取不到顺序时按数据出现顺序排
+      console.error('Error fetching category order:', error)
+      setCategoryOrder(null)
+    }
+  }
+
+  const saveCategoryOrder = async (order) => {
+    try {
+      const response = await fetch('/api/category-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order })
+      })
+      if (!response.ok) throw new Error('保存分类顺序失败')
+    } catch (error) {
+      console.error('Error saving category order:', error)
+    }
+  }
+
+  // 编辑模式下点分类旁的 ↑ ↓，把该分类上移/下移一位，顺序立即保存到 KV。
+  // “常用站点”固定在第一位，不参与移动。
+  const handleMoveCategory = (category, direction) => {
+    const index = orderedRealCategories.indexOf(category)
+    const target = direction === 'up' ? index - 1 : index + 1
+    if (index < 0 || target < 0 || target >= orderedRealCategories.length) return
+    const newOrder = [...orderedRealCategories]
+    newOrder[index] = orderedRealCategories[target]
+    newOrder[target] = category
+    setCategoryOrder(newOrder)
+    saveCategoryOrder(newOrder)
   }
 
   const handleLogin = async (e) => {
@@ -225,11 +276,18 @@ function App() {
       const updatedSites = await response.json()
       setSites(updatedSites)
       if (activeCategory === oldName) setActiveCategory(trimmed)
+      // 顺序表里的旧名字同步改成新名字，改名后位置不变
+      if (categoryOrder && categoryOrder.includes(oldName)) {
+        const newOrder = categoryOrder.map(c => c === oldName ? trimmed : c)
+        setCategoryOrder(newOrder)
+        saveCategoryOrder(newOrder)
+      }
       setEditingCategory(null)
     } catch (error) {
       console.error('Error renaming category:', error)
       setSites(prev => prev.map(site => site.category === oldName ? { ...site, category: trimmed } : site))
       if (activeCategory === oldName) setActiveCategory(trimmed)
+      setCategoryOrder(prev => prev ? prev.map(c => c === oldName ? trimmed : c) : prev)
       setEditingCategory(null)
     }
   }
@@ -251,11 +309,14 @@ function App() {
       const updatedSites = await response.json()
       setSites(updatedSites)
       setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
+      // 顺序表里去掉已删的分类；即使不立即保存，渲染时也会过滤掉不存在的分类，下次移动分类时自动修正
+      setCategoryOrder(prev => prev ? prev.filter(c => c !== category) : prev)
       if (activeCategory === category) setActiveCategory('常用站点')
     } catch (error) {
       console.error('Error deleting category:', error)
       setSites(prev => prev.filter(site => site.category !== category))
       setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
+      setCategoryOrder(prev => prev ? prev.filter(c => c !== category) : prev)
       if (activeCategory === category) setActiveCategory('常用站点')
     }
   }
@@ -366,7 +427,7 @@ function App() {
         <nav className="sidebar-categories">
           <div className="sidebar-label">分类</div>
           <div className="category-list">
-            {categories.map(category => (
+            {categories.map((category, index) => (
               <div key={category} className="category-row">
                 <button
                   className={`category-item ${activeCategory === category ? 'active' : ''}`}
@@ -377,6 +438,20 @@ function App() {
                 </button>
                 {editMode && category !== '常用站点' && (
                   <div className="category-actions">
+                    <button
+                      className="category-action-btn"
+                      title="上移"
+                      aria-label={`上移分类 ${category}`}
+                      disabled={index === 1}
+                      onClick={() => handleMoveCategory(category, 'up')}
+                    >↑</button>
+                    <button
+                      className="category-action-btn"
+                      title="下移"
+                      aria-label={`下移分类 ${category}`}
+                      disabled={index === categories.length - 1}
+                      onClick={() => handleMoveCategory(category, 'down')}
+                    >↓</button>
                     <button
                       className="category-action-btn"
                       title="重命名分类"
@@ -475,12 +550,12 @@ function App() {
         )}
       </main>
 
-      {showAddForm && <AddSiteForm onAdd={handleAddSite} onCancel={() => setShowAddForm(false)} categories={realCategories}/>}
+      {showAddForm && <AddSiteForm onAdd={handleAddSite} onCancel={() => setShowAddForm(false)} categories={orderedRealCategories}/>}
       {showImportForm && <ImportBookmarks onComplete={handleImportComplete} onCancel={() => setShowImportForm(false)} />}
       {showEditForm && editingSite && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', zIndex: 50 }}>
           <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '8px' }}>
-            <EditSiteForm site={editingSite} categories={realCategories} onUpdate={handleUpdateSite} onCancel={() => { setShowEditForm(false); setEditingSite(null) }} />
+            <EditSiteForm site={editingSite} categories={orderedRealCategories} onUpdate={handleUpdateSite} onCancel={() => { setShowEditForm(false); setEditingSite(null) }} />
           </div>
         </div>
       )}
