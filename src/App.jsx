@@ -17,6 +17,8 @@ function App() {
   const [editMode, setEditMode] = useState(false)
   const [showAddCategoryForm, setShowAddCategoryForm] = useState(false)
   const [newCategory, setNewCategory] = useState('')
+  const [editingCategory, setEditingCategory] = useState(null)
+  const [editCategoryName, setEditCategoryName] = useState('')
   const [editingSite, setEditingSite] = useState(null)
   const [showEditForm, setShowEditForm] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -26,6 +28,11 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false)
   const backgroundTimestamp = useMemo(() => Date.now(), [])
   const siteName = import.meta.env.VITE_SITE_NAME || '我的网址导航'
+  // 背景图片来源：优先用环境变量 VITE_BG_IMAGE_URL（填完整的图片地址），
+  // 没设置时用默认的每日 Bing 壁纸。变量是 VITE_ 前缀，改完需要重新部署才生效。
+  const backgroundImageUrl =
+    (import.meta.env.VITE_BG_IMAGE_URL || '').trim() ||
+    `https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp}`
 
   // 只有真正的分类占位（名称“分类占位: …”或 url 为 #）才不展示成卡片。
   // 注意：线上数据里有 6 条真实站点被误标了 isPlaceholder（卧龙资源、橘子盘搜、
@@ -192,6 +199,67 @@ function App() {
     }
   }
 
+  // 重命名分类：该分类下所有站点的 category 一起改。
+  // “常用站点”是虚拟分类，不能改名；新名称不能与已有分类重名。
+  const handleRenameCategory = async (oldName, newName) => {
+    const trimmed = (newName || '').trim()
+    if (!trimmed || trimmed === oldName) {
+      setEditingCategory(null)
+      return
+    }
+    if (trimmed === '常用站点') {
+      alert('常用站点是系统分类，不能使用该名称')
+      return
+    }
+    if (realCategories.includes(trimmed)) {
+      alert('分类已存在')
+      return
+    }
+    try {
+      const response = await fetch('/api/categories', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oldCategory: oldName, newCategory: trimmed })
+      })
+      if (!response.ok) throw new Error('重命名分类失败')
+      const updatedSites = await response.json()
+      setSites(updatedSites)
+      if (activeCategory === oldName) setActiveCategory(trimmed)
+      setEditingCategory(null)
+    } catch (error) {
+      console.error('Error renaming category:', error)
+      setSites(prev => prev.map(site => site.category === oldName ? { ...site, category: trimmed } : site))
+      if (activeCategory === oldName) setActiveCategory(trimmed)
+      setEditingCategory(null)
+    }
+  }
+
+  // 删除分类：该分类下所有站点一起删，删前二次确认。
+  // “常用站点”是虚拟分类，不能删除；被删分类里的站点即使标了常用，
+  // 删掉后也不会再出现在常用站点里。
+  const handleDeleteCategory = async (category) => {
+    const count = categoryCounts[category] || 0
+    if (!window.confirm(`删除分类“${category}”将同时删除该分类下的 ${count} 个站点，确定吗？`)) return
+    const deletedIds = sites.filter(site => site.category === category).map(site => site.id)
+    try {
+      const response = await fetch('/api/categories', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category })
+      })
+      if (!response.ok) throw new Error('删除分类失败')
+      const updatedSites = await response.json()
+      setSites(updatedSites)
+      setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
+      if (activeCategory === category) setActiveCategory('常用站点')
+    } catch (error) {
+      console.error('Error deleting category:', error)
+      setSites(prev => prev.filter(site => site.category !== category))
+      setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
+      if (activeCategory === category) setActiveCategory('常用站点')
+    }
+  }
+
   const handleEditSite = (site) => {
     setEditingSite(site)
     setShowEditForm(true)
@@ -241,7 +309,7 @@ function App() {
 
   if (authed === null) {
     return (
-      <div className="lock-screen" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+      <div className="lock-screen" style={{ backgroundImage: `url(${backgroundImageUrl})` }}>
         <p className="lock-loading">加载中…</p>
       </div>
     )
@@ -249,7 +317,7 @@ function App() {
 
   if (!authed) {
     return (
-      <div className="lock-screen" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+      <div className="lock-screen" style={{ backgroundImage: `url(${backgroundImageUrl})` }}>
         <form className="lock-card" onSubmit={handleLogin}>
           <h1>{siteName}</h1>
           <p>请输入访问密码</p>
@@ -271,7 +339,7 @@ function App() {
   }
 
   return (
-    <div className="nav-layout" style={{ backgroundImage: `url(https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp})` }}>
+    <div className="nav-layout" style={{ backgroundImage: `url(${backgroundImageUrl})` }}
       <aside className="nav-sidebar">
         <div className="sidebar-brand">
           <h1>{siteName}</h1>
@@ -299,14 +367,31 @@ function App() {
           <div className="sidebar-label">分类</div>
           <div className="category-list">
             {categories.map(category => (
-              <button
-                key={category}
-                className={`category-item ${activeCategory === category ? 'active' : ''}`}
-                onClick={() => setActiveCategory(category)}
-              >
-                <span>{category}</span>
-                <span className="category-count">{categoryCounts[category] || 0}</span>
-              </button>
+              <div key={category} className="category-row">
+                <button
+                  className={`category-item ${activeCategory === category ? 'active' : ''}`}
+                  onClick={() => setActiveCategory(category)}
+                >
+                  <span>{category}</span>
+                  <span className="category-count">{categoryCounts[category] || 0}</span>
+                </button>
+                {editMode && category !== '常用站点' && (
+                  <div className="category-actions">
+                    <button
+                      className="category-action-btn"
+                      title="重命名分类"
+                      aria-label={`重命名分类 ${category}`}
+                      onClick={() => { setEditingCategory(category); setEditCategoryName(category); }}
+                    >✎</button>
+                    <button
+                      className="category-action-btn danger"
+                      title="删除分类"
+                      aria-label={`删除分类 ${category}`}
+                      onClick={() => handleDeleteCategory(category)}
+                    >🗑</button>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </nav>
@@ -407,6 +492,18 @@ function App() {
               <input type="text" value={newCategory} onChange={(e) => setNewCategory(e.target.value)} required />
               <button type="submit">添加</button>
               <button type="button" onClick={() => setShowAddCategoryForm(false)}>取消</button>
+            </form>
+          </div>
+        </div>
+      )}
+      {editingCategory && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
+          <div style={{ backgroundColor: 'white', padding: '24px', borderRadius: '8px' }}>
+            <h2 style={{ fontSize: '18px', fontWeight: 'bold' }}>重命名分类</h2>
+            <form onSubmit={(e) => { e.preventDefault(); handleRenameCategory(editingCategory, editCategoryName); }}>
+              <input type="text" value={editCategoryName} onChange={(e) => setEditCategoryName(e.target.value)} required />
+              <button type="submit">保存</button>
+              <button type="button" onClick={() => setEditingCategory(null)}>取消</button>
             </form>
           </div>
         </div>
