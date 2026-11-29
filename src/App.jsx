@@ -40,9 +40,17 @@ function App() {
   const siteName = import.meta.env.VITE_SITE_NAME || '我的网址导航'
   // 背景图片来源：优先用环境变量 VITE_BG_IMAGE_URL（填完整的图片地址），
   // 没设置时用默认的每日 Bing 壁纸。变量是 VITE_ 前缀，改完需要重新部署才生效。
-  const backgroundImageUrl =
-    (import.meta.env.VITE_BG_IMAGE_URL || '').trim() ||
-    `https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp}`
+  // 每次刷新都重新拉取：地址后面拼一个本次加载的时间戳，浏览器会把它当成新地址，
+  // 不走缓存。以前只有默认 Bing 壁纸拼了时间戳，自定义地址是固定不变的，刷新后浏览器
+  // 直接用缓存里的旧图，所以自定义地址也要拼上（地址本身已有 ? 时用 & 拼）。
+  const backgroundImageUrl = useMemo(() => {
+    const custom = (import.meta.env.VITE_BG_IMAGE_URL || '').trim()
+    if (custom) {
+      const separator = custom.includes('?') ? '&' : '?'
+      return `${custom}${separator}t=${backgroundTimestamp}`
+    }
+    return `https://api.xsot.cn/bing?jump=true&t=${backgroundTimestamp}`
+  }, [backgroundTimestamp])
 
   // 只有真正的分类占位（名称“分类占位: …”或 url 为 #）才不展示成卡片。
   // 注意：线上数据里有 6 条真实站点被误标了 isPlaceholder（卧龙资源、橘子盘搜、
