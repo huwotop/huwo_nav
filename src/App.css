@@ -393,6 +393,57 @@ button {
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
 }
 
+/* 编辑模式下可拖动的卡片：抓手光标 + 拖动中的半透明 + 目标位置的虚线框 */
+.site-card[draggable="true"] {
+  cursor: grab;
+}
+
+.site-card[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.site-card.dragging {
+  opacity: 0.4;
+}
+
+.site-card.drag-over {
+  outline: 2px dashed #2563eb;
+  outline-offset: 2px;
+}
+
+/* 编辑模式下卡片左上角的拖动把手（仅作提示，整张卡片都可拖） */
+.drag-handle {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  color: #9ca3af;
+  font-size: 14px;
+  letter-spacing: 1px;
+  line-height: 1;
+  cursor: grab;
+  user-select: none;
+}
+
+.drag-handle:hover {
+  color: #2563eb;
+}
+
+/* 编辑行里的左移 / 右移按钮（手机上拖动不方便时用） */
+.site-edit-row .move-btn {
+  background-color: #e5e7eb;
+  color: #4b5563;
+}
+
+.site-edit-row .move-btn:hover {
+  background-color: #d1d5db;
+}
+
+.site-edit-row .move-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 /* 编辑模式下卡片右上角的常用站点星标 */
 .common-toggle {
   position: absolute;

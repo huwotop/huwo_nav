@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import './App.css'
 import AddSiteForm from './components/AddSiteForm'
 import ImportBookmarks from './components/ImportBookmarks'
@@ -21,6 +21,14 @@ function App() {
   const [editCategoryName, setEditCategoryName] = useState('')
   // 分类排序：存在 KV 键 category_order 里的分类名数组，null 表示还没取到（本地开发取不到时按数据出现顺序排）
   const [categoryOrder, setCategoryOrder] = useState(null)
+  // 网址块排序：存在 KV 键 site_order 里，按分类存站点 id 数组，
+  // { "分类名": [id, ...], "常用站点": [id, ...] }，null 表示还没取到。
+  // 不在顺序表里的站点（新加的、刚改过分类的）自动排在最后。
+  const [siteOrder, setSiteOrder] = useState(null)
+  const [dragSiteId, setDragSiteId] = useState(null)
+  const [dropSiteId, setDropSiteId] = useState(null)
+  // 拖动结束后的那次 click 会冒泡到卡片上（会误打开编辑框），用它挡一下
+  const suppressClickRef = useRef(false)
   const [editingSite, setEditingSite] = useState(null)
   const [showEditForm, setShowEditForm] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -83,6 +91,18 @@ function App() {
     return categoryMatch && searchMatch
   })
 
+  // 当前视图的站点按保存的顺序排：先按 site_order[当前分类] 里的顺序放，
+  // 不在顺序表里的按数据原有顺序追加在最后。搜索时也按这个顺序排，但不允许拖动。
+  const orderedFilteredSites = useMemo(() => {
+    if (!siteOrder || !siteOrder[activeCategory]) return filteredSites
+    const rank = new Map(siteOrder[activeCategory].map((id, i) => [id, i]))
+    return [...filteredSites].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : Infinity
+      const rb = rank.has(b.id) ? rank.get(b.id) : Infinity
+      return ra - rb
+    })
+  }, [filteredSites, siteOrder, activeCategory])
+
   const fetchSites = async () => {
     try {
       const response = await fetch('/api/sites')
@@ -95,6 +115,7 @@ function App() {
       setSites(Array.isArray(data) ? data : [])
       setAuthed(true)
       fetchCategoryOrder()
+      fetchSiteOrder()
     } catch (error) {
       console.error('Error fetching sites:', error)
       // 数据只从 KV 取；本地开发没有 Pages Functions 时接口不存在，这里显示空站，不再用内置数据兜底
@@ -129,6 +150,47 @@ function App() {
     }
   }
 
+  const fetchSiteOrder = async () => {
+    try {
+      const response = await fetch('/api/site-order')
+      if (!response.ok) throw new Error('Failed to fetch site order')
+      const data = await response.json()
+      setSiteOrder(data && typeof data === 'object' && !Array.isArray(data) ? data : {})
+    } catch (error) {
+      // 本地开发没有 Pages Functions，取不到顺序时按数据原有顺序排
+      console.error('Error fetching site order:', error)
+      setSiteOrder(null)
+    }
+  }
+
+  // 只保存当前分类的顺序（拖动 / ← → 移动时用）
+  const saveSiteOrder = async (category, order) => {
+    try {
+      const response = await fetch('/api/site-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category, order })
+      })
+      if (!response.ok) throw new Error('保存站点顺序失败')
+    } catch (error) {
+      console.error('Error saving site order:', error)
+    }
+  }
+
+  // 全量保存整个 site_order（改名 / 删除分类时同步清理顺序表里的旧分类名用）
+  const saveSiteOrderMap = async (map) => {
+    try {
+      const response = await fetch('/api/site-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: map })
+      })
+      if (!response.ok) throw new Error('保存站点顺序失败')
+    } catch (error) {
+      console.error('Error saving site order:', error)
+    }
+  }
+
   // 编辑模式下点分类旁的 ↑ ↓，把该分类上移/下移一位，顺序立即保存到 KV。
   // “常用站点”固定在第一位，不参与移动。
   const handleMoveCategory = (category, direction) => {
@@ -140,6 +202,54 @@ function App() {
     newOrder[target] = category
     setCategoryOrder(newOrder)
     saveCategoryOrder(newOrder)
+  }
+
+  // 把当前视图的站点顺序保存到 KV（只保存当前分类的顺序）。
+  // 搜索时看到的只是子集，不能拿它当全量顺序存，所以搜索时禁止移动。
+  const applySiteOrder = (newOrderedIds) => {
+    if (searchTerm) return
+    setSiteOrder(prev => ({ ...(prev || {}), [activeCategory]: newOrderedIds }))
+    saveSiteOrder(activeCategory, newOrderedIds)
+  }
+
+  // 编辑模式下点卡片下方的 ← →，把该站点左移/右移一位，顺序立即保存到 KV。
+  // 手机上拖动不方便时用这个；桌面端直接拖卡片就行。
+  const handleMoveSite = (site, direction) => {
+    if (searchTerm) return
+    const ids = orderedFilteredSites.map(s => s.id)
+    const index = ids.indexOf(site.id)
+    const target = direction === 'left' ? index - 1 : index + 1
+    if (index < 0 || target < 0 || target >= ids.length) return
+    const newIds = [...ids]
+    newIds[index] = ids[target]
+    newIds[target] = site.id
+    applySiteOrder(newIds)
+  }
+
+  // 拖到某张卡片上：插到它前面。拖到最后一张后面用网格空白处的 onDrop（放到最后）。
+  const handleDropSite = (targetSite) => {
+    if (!dragSiteId || dragSiteId === targetSite.id) return
+    const ids = orderedFilteredSites.map(s => s.id).filter(id => id !== dragSiteId)
+    const targetIndex = ids.indexOf(targetSite.id)
+    if (targetIndex < 0) return
+    ids.splice(targetIndex, 0, dragSiteId)
+    applySiteOrder(ids)
+  }
+
+  // 拖到网格空白处：放到最后一位
+  const handleDropSiteAtEnd = () => {
+    if (!dragSiteId) return
+    const ids = orderedFilteredSites.map(s => s.id).filter(id => id !== dragSiteId)
+    ids.push(dragSiteId)
+    applySiteOrder(ids)
+  }
+
+  const handleDragEndSite = () => {
+    setDragSiteId(null)
+    setDropSiteId(null)
+    // 拖动结束后的 click 会冒泡到卡片上（会误打开编辑框），挡 50ms
+    suppressClickRef.current = true
+    setTimeout(() => { suppressClickRef.current = false }, 50)
   }
 
   const handleLogin = async (e) => {
@@ -282,12 +392,27 @@ function App() {
         setCategoryOrder(newOrder)
         saveCategoryOrder(newOrder)
       }
+      // 站点顺序表里该分类的顺序也跟着改名，位置不变
+      if (siteOrder && siteOrder[oldName]) {
+        const newMap = { ...siteOrder }
+        newMap[trimmed] = newMap[oldName]
+        delete newMap[oldName]
+        setSiteOrder(newMap)
+        saveSiteOrderMap(newMap)
+      }
       setEditingCategory(null)
     } catch (error) {
       console.error('Error renaming category:', error)
       setSites(prev => prev.map(site => site.category === oldName ? { ...site, category: trimmed } : site))
       if (activeCategory === oldName) setActiveCategory(trimmed)
       setCategoryOrder(prev => prev ? prev.map(c => c === oldName ? trimmed : c) : prev)
+      setSiteOrder(prev => {
+        if (!prev || !prev[oldName]) return prev
+        const newMap = { ...prev }
+        newMap[trimmed] = newMap[oldName]
+        delete newMap[oldName]
+        return newMap
+      })
       setEditingCategory(null)
     }
   }
@@ -311,12 +436,25 @@ function App() {
       setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
       // 顺序表里去掉已删的分类；即使不立即保存，渲染时也会过滤掉不存在的分类，下次移动分类时自动修正
       setCategoryOrder(prev => prev ? prev.filter(c => c !== category) : prev)
+      // 站点顺序表里也去掉已删分类的顺序
+      if (siteOrder && siteOrder[category]) {
+        const newMap = { ...siteOrder }
+        delete newMap[category]
+        setSiteOrder(newMap)
+        saveSiteOrderMap(newMap)
+      }
       if (activeCategory === category) setActiveCategory('常用站点')
     } catch (error) {
       console.error('Error deleting category:', error)
       setSites(prev => prev.filter(site => site.category !== category))
       setSelectedSites(prev => prev.filter(id => !deletedIds.includes(id)))
       setCategoryOrder(prev => prev ? prev.filter(c => c !== category) : prev)
+      setSiteOrder(prev => {
+        if (!prev || !prev[category]) return prev
+        const newMap = { ...prev }
+        delete newMap[category]
+        return newMap
+      })
       if (activeCategory === category) setActiveCategory('常用站点')
     }
   }
@@ -500,6 +638,7 @@ function App() {
           <p>
             {filteredSites.length} 个站点
             {searchTerm ? ` · 在“${activeCategory}”中搜索` : ''}
+            {editMode && !searchTerm ? ' · 拖动卡片可调整顺序' : ''}
           </p>
         </header>
 
@@ -521,9 +660,44 @@ function App() {
             )}
           </div>
         ) : (
-          <div className="site-grid">
-            {filteredSites.map(site => (
-              <div key={site.id} className="site-card" onClick={() => editMode && handleEditSite(site)}>
+          <div
+            className="site-grid"
+            onDragOver={(e) => { if (dragSiteId) e.preventDefault() }}
+            onDrop={(e) => {
+              // 只处理拖到网格空白处的情况（拖到卡片上由卡片自己的 onDrop 处理，那里已 stopPropagation）
+              e.preventDefault()
+              if (e.target === e.currentTarget) handleDropSiteAtEnd()
+            }}
+          >
+            {orderedFilteredSites.map(site => (
+              <div
+                key={site.id}
+                className={`site-card${dragSiteId === site.id ? ' dragging' : ''}${dropSiteId === site.id ? ' drag-over' : ''}`}
+                onClick={() => { if (suppressClickRef.current) return; editMode && handleEditSite(site) }}
+                draggable={editMode && !searchTerm}
+                onDragStart={(e) => {
+                  if (!editMode || searchTerm) { e.preventDefault(); return }
+                  setDragSiteId(site.id)
+                  e.dataTransfer.effectAllowed = 'move'
+                  e.dataTransfer.setData('text/plain', site.id)
+                }}
+                onDragOver={(e) => {
+                  if (!editMode || searchTerm || !dragSiteId || dragSiteId === site.id) return
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                  if (dropSiteId !== site.id) setDropSiteId(site.id)
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  handleDropSite(site)
+                  setDropSiteId(null)
+                }}
+                onDragEnd={handleDragEndSite}
+              >
+                {editMode && !searchTerm && (
+                  <span className="drag-handle" title="拖动排序" aria-label="拖动排序">⋮⋮</span>
+                )}
                 {editMode && (
                   <button
                     className={`common-toggle ${site.isCommon ? 'active' : ''}`}
@@ -534,13 +708,27 @@ function App() {
                     {site.isCommon ? '★' : '☆'}
                   </button>
                 )}
-                <a href={site.url} target="_blank" rel="noopener noreferrer" onClick={(e) => !editMode && e.stopPropagation()} className="site-icon">
-                  <img src={getFaviconUrl(site.url)} alt={`${site.name} icon`} onError={(e) => e.target.src = fallbackIcon} />
+                <a href={site.url} target="_blank" rel="noopener noreferrer" draggable={editMode ? false : undefined} onClick={(e) => !editMode && e.stopPropagation()} className="site-icon">
+                  <img src={getFaviconUrl(site.url)} alt={`${site.name} icon`} draggable={editMode ? false : undefined} onError={(e) => e.target.src = fallbackIcon} />
                 </a>
-                <a href={site.url} target="_blank" rel="noopener noreferrer" className="site-name">{site.name}</a>
+                <a href={site.url} target="_blank" rel="noopener noreferrer" draggable={editMode ? false : undefined} className="site-name">{site.name}</a>
                 {editMode && (
                   <div className="site-edit-row" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={selectedSites.includes(site.id)} onChange={() => handleSiteSelect(site.id)} onClick={(e) => e.stopPropagation()} />
+                    <button
+                      className="move-btn"
+                      onClick={(e) => { e.stopPropagation(); handleMoveSite(site, 'left'); }}
+                      disabled={!!searchTerm || orderedFilteredSites[0]?.id === site.id}
+                      title="左移一位"
+                      aria-label={`左移 ${site.name}`}
+                    >←</button>
+                    <button
+                      className="move-btn"
+                      onClick={(e) => { e.stopPropagation(); handleMoveSite(site, 'right'); }}
+                      disabled={!!searchTerm || orderedFilteredSites[orderedFilteredSites.length - 1]?.id === site.id}
+                      title="右移一位"
+                      aria-label={`右移 ${site.name}`}
+                    >→</button>
                     <button onClick={(e) => { e.stopPropagation(); handleEditSite(site); }}>编辑</button>
                   </div>
                 )}
